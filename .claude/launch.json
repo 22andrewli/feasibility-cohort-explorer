@@ -1,0 +1,21 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "api",
+      "runtimeExecutable": ".venv/bin/uvicorn",
+      "runtimeArgs": ["index:app", "--app-dir", "api", "--port", "8000"],
+      "env": {
+        "COHORT_DB": "data/synthea_smoke.duckdb",
+        "COHORT_DICTIONARY": "data/dictionary_smoke.json"
+      },
+      "port": 8000
+    },
+    {
+      "name": "frontend",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev", "--prefix", "frontend"],
+      "port": 5173
+    }
+  ]
+}

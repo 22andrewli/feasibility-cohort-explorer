@@ -1,0 +1,26 @@
+# Synthea generator + raw output (regenerate with scripts/generate_synthea.sh)
+synthea/
+output/
+output_smoke/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Node
+node_modules/
+frontend/dist/
+
+# Vercel
+.vercel/
+
+# Env
+.env
+.env.local
+
+# OS
+.DS_Store
+.vercel
+.env*

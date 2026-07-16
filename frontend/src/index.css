@@ -1,0 +1,29 @@
+@import "tailwindcss";
+
+@theme {
+  /* dataviz reference palette — chart chrome & ink (light mode) */
+  --color-surface: #fcfcfb;
+  --color-page: #f9f9f7;
+  --color-ink: #0b0b0b;
+  --color-ink-secondary: #52514e;
+  --color-ink-muted: #898781;
+  --color-grid: #e1e0d9;
+  --color-baseline: #c3c2b7;
+  --color-series: #2a78d6;      /* categorical slot 1 (blue) */
+  --color-series-2: #1baf7a;    /* categorical slot 2 (aqua) */
+  --color-accent-soft: #cde2fb; /* sequential step 100 */
+  --color-danger: #d03b3b;
+  --color-warn: #b45309;
+
+  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+html, body, #root {
+  height: 100%;
+}
+
+body {
+  background: var(--color-page);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+}

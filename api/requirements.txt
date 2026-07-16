@@ -1,0 +1,4 @@
+fastapi>=0.115
+duckdb>=1.3
+anthropic>=0.80
+pydantic>=2.9

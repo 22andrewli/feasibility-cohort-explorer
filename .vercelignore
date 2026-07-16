@@ -1,0 +1,17 @@
+# Heavy local-only artifacts — NOT the data/ runtime files (synthea.duckdb and
+# dictionary.json must upload; .vercelignore overrides .gitignore for them).
+synthea/
+output/
+output_smoke/
+.venv/
+node_modules/
+frontend/node_modules/
+tests/
+mcp_server/
+scripts/
+data/vocab/
+data/synthea_smoke.duckdb
+data/dictionary_smoke.json
+.env
+.env.*
+.claude/
