@@ -26,6 +26,20 @@ export interface Breakdown {
   top_conditions: { condition: string; count: number }[]
 }
 
+export interface TherapeuticArea {
+  area: string
+  code_count: number
+  conditions: { code: string; name: string; patients: number }[]
+}
+
+/** Present when the user asked for a concept this dataset barely has
+ *  (`sparse_concept`), or asked what's queryable (`requested`). */
+export interface Coverage {
+  reason: 'sparse_concept' | 'requested'
+  sparse: { label: string; patients: number }[]
+  areas: TherapeuticArea[]
+}
+
 export interface CohortResult {
   ir: CriteriaIR
   issues: ValidationIssue[]
@@ -33,6 +47,7 @@ export interface CohortResult {
   total: number
   breakdown: Breakdown
   assistant_reply?: string
+  coverage?: Coverage
 }
 
 export const EMPTY_IR: CriteriaIR = { inclusion: [], exclusion: [] }

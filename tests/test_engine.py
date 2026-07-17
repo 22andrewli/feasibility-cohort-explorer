@@ -2,7 +2,7 @@ import duckdb
 import pytest
 
 from engine.cohort import count_cohort
-from engine.ir import CriteriaIR, validate_ir
+from engine.ir import CriteriaIR, icd10_area, sparse_concepts, validate_ir
 from engine.sql import _op, build_where
 
 
@@ -176,6 +176,136 @@ def test_clean_ir_has_no_issues(dictionary):
         }
     )
     assert validate_ir(ir, dictionary) == []
+
+
+# ---------------------------------------------------------------------------
+# Coverage — therapeutic areas + sparse-concept detection
+#
+# Assertions are about mechanism and shape, never production patient counts:
+# this suite runs on the 1K smoke dataset, whose counts are ~100x smaller.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("code,expected", [
+    ("A41", "Infectious disease"),
+    ("C71", "Oncology"),
+    ("D07.5", "Oncology"),      # D00-D49 is neoplasms...
+    ("D64.9", "Hematology"),    # ...D50+ is blood
+    ("E11", "Metabolic / endocrine"),
+    ("H40", "Eye"),             # H00-H59 is eye...
+    ("H66.9", "ENT"),           # ...H60+ is ear
+    ("I10", "Cardiovascular"),
+    ("S62.3", "Injury / trauma"),
+    ("Z68", "Other / health status"),
+])
+def test_icd10_area_chapter_boundaries(code, expected):
+    assert icd10_area(code) == expected
+
+
+def test_prediabetes_override_beats_its_chapter():
+    # R73.03 is chaptered under R (symptoms), which reads wrong in a
+    # therapeutic-area list — AREA_OVERRIDES reassigns it.
+    assert icd10_area("R73.0") == "Symptoms & findings"
+    assert icd10_area("R73.03") == "Metabolic / endocrine"
+
+
+def test_therapeutic_areas_shape_and_ordering(dictionary):
+    areas = dictionary.therapeutic_areas()
+    assert areas
+    for a in areas:
+        assert a["conditions"], f"{a['area']} has no conditions"
+        assert len(a["conditions"]) <= 3
+        assert a["code_count"] >= len(a["conditions"])
+        # conditions within an area are densest-first
+        counts = [c["patients"] for c in a["conditions"]]
+        assert counts == sorted(counts, reverse=True)
+    # areas are ordered by their most common condition
+    tops = [a["conditions"][0]["patients"] for a in areas]
+    assert tops == sorted(tops, reverse=True)
+
+
+def test_therapeutic_areas_place_diabetes_in_metabolic(dictionary):
+    metabolic = next(a for a in dictionary.therapeutic_areas()
+                     if a["area"] == "Metabolic / endocrine")
+    assert metabolic["code_count"] > 0
+
+
+def test_therapeutic_areas_memoized(dictionary):
+    assert dictionary.therapeutic_areas() is dictionary.therapeutic_areas()
+
+
+def test_concept_patients_matches_dictionary(dictionary):
+    crit = CriteriaIR.model_validate(
+        {"inclusion": [{"type": "condition", "code": "E11", "label": "T2DM"}]}
+    ).inclusion[0]
+    assert dictionary.concept_patients(crit) > 0
+
+
+def test_concept_patients_zero_for_valid_but_absent_code(dictionary):
+    crit = CriteriaIR.model_validate(
+        {"inclusion": [{"type": "condition", "code": "A00", "label": "Cholera"}]}
+    ).inclusion[0]
+    assert dictionary.concept_patients(crit) == 0
+
+
+def test_concept_patients_none_for_age_and_gender(dictionary):
+    ir = CriteriaIR.model_validate(
+        {"inclusion": [{"type": "age", "operator": ">=", "value": 60},
+                       {"type": "gender", "value": "F"}]}
+    )
+    assert all(dictionary.concept_patients(c) is None for c in ir.inclusion)
+
+
+def test_sparse_concepts_flags_absent_condition(dictionary):
+    ir = CriteriaIR.model_validate(
+        {"inclusion": [{"type": "condition", "code": "A00", "label": "Cholera"}]}
+    )
+    sparse = sparse_concepts(ir, dictionary)
+    assert len(sparse) == 1
+    assert sparse[0]["patients"] == 0
+    assert "A00" in sparse[0]["label"]
+
+
+def test_sparse_concepts_ignores_well_covered_concept(dictionary):
+    # E11 is the densest condition in the smoke data; threshold below it.
+    ir = CriteriaIR.model_validate(
+        {"inclusion": [{"type": "condition", "code": "E11", "label": "T2DM"}]}
+    )
+    assert sparse_concepts(ir, dictionary, threshold=10) == []
+
+
+def test_sparse_concepts_ignores_exclusions(dictionary):
+    # A sparse exclusion removes almost nobody — the cohort is still answerable,
+    # so it must not trigger the coverage guide.
+    ir = CriteriaIR.model_validate(
+        {"inclusion": [{"type": "condition", "code": "E11", "label": "T2DM"}],
+         "exclusion": [{"type": "condition", "code": "A00", "label": "Cholera"}]}
+    )
+    assert sparse_concepts(ir, dictionary, threshold=10) == []
+
+
+def test_sparse_concepts_ignores_age_and_gender_only(dictionary):
+    ir = CriteriaIR.model_validate(
+        {"inclusion": [{"type": "age", "operator": ">=", "value": 60},
+                       {"type": "gender", "value": "F"}]}
+    )
+    assert sparse_concepts(ir, dictionary) == []
+
+
+def test_sparse_concepts_flags_unknown_medication(dictionary):
+    ir = CriteriaIR.model_validate(
+        {"inclusion": [{"type": "medication", "name": "Pembrolizumab"}]}
+    )
+    sparse = sparse_concepts(ir, dictionary)
+    assert len(sparse) == 1 and sparse[0]["patients"] == 0
+
+
+def test_sparse_concepts_threshold_is_inclusive_boundary(dictionary):
+    ir = CriteriaIR.model_validate(
+        {"inclusion": [{"type": "condition", "code": "E11", "label": "T2DM"}]}
+    )
+    n = dictionary.concept_patients(ir.inclusion[0])
+    assert sparse_concepts(ir, dictionary, threshold=n) == []       # not < n
+    assert len(sparse_concepts(ir, dictionary, threshold=n + 1)) == 1
 
 
 # ---------------------------------------------------------------------------

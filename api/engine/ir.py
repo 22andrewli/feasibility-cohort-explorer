@@ -92,6 +92,75 @@ def _norm(text: str) -> str:
     return _NON_ALNUM.sub(" ", text.lower()).strip()
 
 
+# --------------------------------------------------------------------------
+# Coverage — which therapeutic areas this dataset can actually answer for
+# --------------------------------------------------------------------------
+#
+# Synthea models general-population lives, so coverage is very uneven: some
+# areas are dense (hypertension, 26k patients) while others are absent
+# (glioblastoma, 0) or vestigial (lupus, 7). A concept below this threshold is
+# a dead end — the user gets an honest zero but no idea what to ask instead.
+SPARSE_CONCEPT_THRESHOLD = 100
+
+# Therapeutic areas are derived from ICD-10-CM chapters (letter + number
+# ranges), which are themselves organized by body system — so the grouping
+# comes from the data, not a hand-kept list that would rot when the dataset is
+# regenerated.
+_ICD10_AREA_RANGES = [
+    # (letter, max_number_inclusive_or_None, area)
+    ("A", None, "Infectious disease"),
+    ("B", None, "Infectious disease"),
+    ("C", None, "Oncology"),
+    ("D", 49, "Oncology"),          # D00–D49 neoplasms
+    ("D", None, "Hematology"),      # D50–D89 blood
+    ("E", None, "Metabolic / endocrine"),
+    ("F", None, "Mental / behavioral"),
+    ("G", None, "Neurology"),
+    ("H", 59, "Eye"),               # H00–H59
+    ("H", None, "ENT"),             # H60–H95
+    ("I", None, "Cardiovascular"),
+    ("J", None, "Respiratory"),
+    ("K", None, "Dental / GI"),
+    ("L", None, "Dermatology"),
+    ("M", None, "Musculoskeletal"),
+    ("N", None, "Renal / GU"),
+    ("O", None, "Obstetric / perinatal"),
+    ("P", None, "Obstetric / perinatal"),
+    ("Q", None, "Congenital"),
+    ("R", None, "Symptoms & findings"),
+    ("S", None, "Injury / trauma"),
+    ("T", None, "Injury / trauma"),
+]
+
+# Explicit reassignments where the ICD-10 chapter is clinically misleading.
+# Same pattern as CONDITION_OVERRIDES in scripts/build_dictionary.py: keep this
+# small and justified, not a parallel taxonomy.
+AREA_OVERRIDES = {
+    # Prediabetes is chaptered under R (symptoms/abnormal findings) but reads as
+    # endocrine to anyone browsing therapeutic areas — and it's a top-5 concept
+    # by volume, so the misfile is conspicuous.
+    "R73.03": "Metabolic / endocrine",
+}
+
+_OTHER_AREA = "Other / health status"
+
+
+def icd10_area(code: str) -> str:
+    """Therapeutic area for an ICD-10-CM code, via its chapter."""
+    code = code.upper()
+    if code in AREA_OVERRIDES:
+        return AREA_OVERRIDES[code]
+    letter, digits = code[:1], code[1:3]
+    try:
+        number = int(digits)
+    except ValueError:
+        return _OTHER_AREA
+    for range_letter, max_number, area in _ICD10_AREA_RANGES:
+        if letter == range_letter and (max_number is None or number <= max_number):
+            return area
+    return _OTHER_AREA  # Z (health status) and anything unrecognized
+
+
 class Dictionary:
     """Wraps dictionary.json: canonical vocab membership + dataset crosswalk."""
 
@@ -104,6 +173,7 @@ class Dictionary:
         self._drug_names = {_norm(n): n for n in d["medications"]["vocab"]}
         self._med_mapped = {_norm(n): v for n, v in d["medications"]["mapped"].items()}
         self._obs_mapped: dict = d["observations"]["mapped"]
+        self._areas_cache: Optional[List[dict]] = None
 
     # -- conditions (ICD-10-CM, prefix-aware) ------------------------------
     def condition_name(self, code: str) -> Optional[str]:
@@ -134,6 +204,59 @@ class Dictionary:
     # -- observations (LOINC, from data) ------------------------------------
     def observation_entry(self, code: str) -> Optional[dict]:
         return self._obs_mapped.get(code)
+
+    # -- coverage -----------------------------------------------------------
+    def therapeutic_areas(self, top_n: int = 3) -> List[dict]:
+        """Mapped conditions grouped into therapeutic areas, densest first.
+
+        Each area lists its top `top_n` conditions by patient count. No
+        area-level total: a patient with several conditions in one area would be
+        counted once per condition, so summing would overstate coverage.
+        """
+        if self._areas_cache is not None:
+            return self._areas_cache
+
+        grouped: dict = {}
+        for code, entry in self._cond_mapped.items():
+            grouped.setdefault(icd10_area(code), []).append(
+                {"code": code, "name": entry["name"], "patients": entry["patients"]}
+            )
+
+        areas = []
+        for area, conditions in grouped.items():
+            conditions.sort(key=lambda c: (-c["patients"], c["code"]))
+            areas.append({
+                "area": area,
+                "code_count": len(conditions),
+                "conditions": conditions[:top_n],
+            })
+        # order by the area's most common condition — the same ordering the
+        # table was reviewed in
+        areas.sort(key=lambda a: -a["conditions"][0]["patients"])
+        self._areas_cache = areas
+        return areas
+
+    def concept_patients(self, criterion) -> Optional[int]:
+        """Dataset-wide patient count for one criterion's concept.
+
+        None for age/gender — they have no concept to count. Missing concepts
+        count 0 (valid vocabulary entry, absent from this dataset).
+        """
+        if criterion.type == "condition":
+            entry = self._cond_mapped.get(criterion.code.upper())
+            # Same expression search() uses. _rollup_patients is an upper bound
+            # (double-counts patients with several subcodes) — the safe
+            # direction here: if the upper bound is under the threshold, the
+            # true count is too, so this never triggers a false "sparse".
+            return (entry["patients"] if entry
+                    else self._rollup_patients(criterion.code.upper()))
+        if criterion.type == "medication":
+            entry = self._med_mapped.get(_norm(criterion.name))
+            return entry["patients"] if entry else 0
+        if criterion.type == "observation":
+            entry = self._obs_mapped.get(criterion.code)
+            return entry["patients"] if entry else 0
+        return None
 
     # -- search (used by the AI layer's search_codes tool and the MCP server)
     def search(self, domain: str, query: str, limit: int = 10) -> List[dict]:
@@ -231,6 +354,37 @@ def validate_ir(ir: CriteriaIR, dictionary: Dictionary) -> List[ValidationIssue]
                     severity="error", criterion=c,
                     message=f"LOINC '{crit.code}' is not measured in this dataset"))
     return issues
+
+
+def _criterion_label(crit) -> str:
+    if crit.type == "condition":
+        return f"{crit.label or crit.code} ({crit.code})"
+    if crit.type == "medication":
+        return crit.name
+    if crit.type == "observation":
+        return crit.label or crit.code
+    return crit.type
+
+
+def sparse_concepts(
+    ir: CriteriaIR,
+    dictionary: Dictionary,
+    threshold: int = SPARSE_CONCEPT_THRESHOLD,
+) -> List[dict]:
+    """Inclusion concepts the dataset barely covers — the "dead end" signal.
+
+    Inclusion only: a sparse *exclusion* removes almost nobody, so the cohort is
+    still answerable and validate_ir's warning already covers it. Judges each
+    concept on its dataset-wide count, not the joint cohort count — a narrow
+    cohort built from well-covered concepts is a real feasibility answer, not a
+    coverage problem.
+    """
+    out: List[dict] = []
+    for crit in ir.inclusion:
+        patients = dictionary.concept_patients(crit)
+        if patients is not None and patients < threshold:
+            out.append({"label": _criterion_label(crit), "patients": patients})
+    return out
 
 
 # --------------------------------------------------------------------------

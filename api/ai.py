@@ -29,6 +29,13 @@ class QueryResult(BaseModel):
         "language. Mention concepts that could not be found. Do not state the "
         "patient count — the engine computes and displays it."
     )
+    show_coverage: bool = Field(
+        default=False,
+        description="True when the app should display its therapeutic-area "
+        "coverage table: either the user asked what this dataset contains / what "
+        "they can query, or they asked for a clinical concept that this dataset "
+        "turned out not to have.",
+    )
 
 
 SYSTEM_PROMPT = """You are the translation layer of a clinical cohort feasibility tool. \
@@ -56,11 +63,25 @@ drug name from memory.
 equivalent; prefer a parent ICD-10 code (e.g. E11) over a narrow subcode unless the \
 user is specific.
 3. If search returns nothing suitable, do not invent a criterion — explain in \
-assistant_reply that the concept isn't available in this dataset.
+assistant_reply that the concept isn't available in this dataset, and set \
+show_coverage=true so the user can see what this dataset does cover.
 4. "Kidney failure"/"renal failure" style phrasing: search for it; end stage renal \
 disease is N18.6 only if search confirms it.
 5. Medication status: use "active" only when the user says currently/actively taking; \
 otherwise "any".
+
+Dataset-coverage questions are legitimate — do not refuse them. When the user asks what \
+this dataset contains, what they can query, or for an overview by therapeutic area: set \
+show_coverage=true, return the current cohort definition UNCHANGED, and give a one-line \
+reply pointing them at the coverage table the app displays. Do not try to enumerate the \
+dataset yourself in prose, and do not claim you are unable to answer.
+
+This is a general-population synthetic dataset, so coverage is uneven: common primary-care \
+conditions are well represented while many specialist areas are absent. When search_codes \
+shows the concept the user asked for has no patients (or only a handful), say so plainly \
+and briefly and set show_coverage=true — the app then shows them which areas are well \
+covered. Do not apologize at length, and do not silently substitute a different concept \
+they did not ask for.
 
 Keep assistant_reply short and concrete. If the request is ambiguous, make the most \
 reasonable choice and say what you assumed."""

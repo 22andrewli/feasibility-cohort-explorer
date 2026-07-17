@@ -20,11 +20,19 @@ export default function App() {
       try {
         const res = await query(text, currentIR)
         setResult(res)
+        // Only claim a match count when criteria actually define a cohort —
+        // with an empty IR the count is the whole population, and appending
+        // "-> 114,594 matching patients" to "that concept isn't available"
+        // reads as an answer to the question the user asked.
+        const hasCriteria = res.ir.inclusion.length > 0 || res.ir.exclusion.length > 0
+        const reply = res.assistant_reply ?? 'Updated.'
         setMessages((m) => [
           ...m,
           {
             role: 'assistant',
-            text: `${res.assistant_reply ?? 'Updated.'} → ${res.count.toLocaleString()} matching patients.`,
+            text: hasCriteria
+              ? `${reply} → ${res.count.toLocaleString()} matching patients.`
+              : reply,
           },
         ])
       } catch (err) {
@@ -88,10 +96,13 @@ export default function App() {
       )}
 
       <main className="mx-auto flex w-full max-w-6xl min-h-0 flex-1 flex-col md:flex-row">
-        <section className="flex min-h-[45%] flex-1 flex-col border-b border-grid md:min-h-0 md:border-b-0 md:border-r">
+        {/* min-w-0 on both panes: flex items default to min-width:auto, so wide
+            content (long condition names in the coverage table) would otherwise
+            push a pane past the viewport instead of truncating inside it. */}
+        <section className="flex min-h-[45%] min-w-0 flex-1 flex-col border-b border-grid md:min-h-0 md:border-b-0 md:border-r">
           <Chat messages={messages} loading={loading} onSend={handleSend} />
         </section>
-        <section className="min-h-0 flex-1 bg-page">
+        <section className="min-h-0 min-w-0 flex-1 bg-page">
           <Summary result={result} loading={loading} onRemoveCriterion={handleRemove} />
         </section>
       </main>

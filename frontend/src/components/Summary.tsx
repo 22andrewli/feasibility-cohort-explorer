@@ -1,6 +1,7 @@
 import type { CohortResult, Criterion } from '../api'
 import { describeCriterion } from '../api'
 import { AgeHistogram, GenderSplit, TopConditions } from './Charts'
+import { Coverage } from './Coverage'
 
 function Chip({
   criterion,
@@ -55,22 +56,26 @@ export function Summary({
     )
   }
 
-  const { ir, count, total, breakdown, issues } = result
+  const { ir, count, total, breakdown, issues, coverage } = result
   const pct = total > 0 ? ((count / total) * 100).toFixed(1) : '0'
   const hasChips = ir.inclusion.length > 0 || ir.exclusion.length > 0
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-4">
-      {/* hero figure */}
+      {/* hero figure — with no criteria the count is the whole population, so
+          don't label it "matching": after a query that resolved to nothing,
+          "114,594 matching patients" reads as an answer to the question asked. */}
       <div className={loading ? 'opacity-50 transition-opacity' : 'transition-opacity'}>
         <div className="text-xs font-medium uppercase tracking-wide text-ink-muted">
-          Matching patients
+          {hasChips ? 'Matching patients' : 'Patients in dataset'}
         </div>
         <div className="text-5xl font-semibold tabular-nums:none">
           {count.toLocaleString()}
         </div>
         <div className="mt-1 text-sm text-ink-secondary">
-          {pct}% of {total.toLocaleString()} synthetic patients
+          {hasChips
+            ? `${pct}% of ${total.toLocaleString()} synthetic patients`
+            : 'No criteria applied yet'}
         </div>
       </div>
 
@@ -101,6 +106,13 @@ export function Summary({
           {issue.message}
         </div>
       ))}
+
+      {/* coverage guide — sparse concept, or the user asked what's queryable */}
+      {coverage && (
+        <div className={loading ? 'opacity-50' : undefined}>
+          <Coverage coverage={coverage} />
+        </div>
+      )}
 
       {/* breakdown charts */}
       {count > 0 && (
